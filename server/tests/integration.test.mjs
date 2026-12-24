@@ -187,6 +187,7 @@ test('incident state transitions enforced server-side', async () => {
 
   // DISPATCHED -> NEW without reassignment flag allowed by dispatcher? Actually plan: DISPATCHED->NEW sets needs_reassign
   // But dispatcher assigning is via /assign. Test assign to ambulance 1
+  globalThis.__db.prepare("UPDATE ambulances SET status='AVAILABLE' WHERE id=1").run()
   const assign = await req('POST', `/api/dispatch/incidents/${id}/assign`, { ambulanceId: 1 }, jar)
   assert.strictEqual(assign.status, 200, JSON.stringify(assign.json))
 
