@@ -50,6 +50,8 @@ function setSession(res, token) {
   res.cookie(tokenCookie, token, { httpOnly: true, secure: isProd, sameSite: 'strict', path: '/', maxAge: 8 * 60 * 60 * 1000 })
 }
 function clearSession(res) { res.clearCookie(tokenCookie, { httpOnly: true, secure: isProd, sameSite: 'strict', path: '/' }) }
+// Append-only audit helper. audit_logs has no UPDATE/DELETE endpoints and is
+// written to only here, keeping an immutable trail of staff mutations.
 function audit(userId, action, type, id, details = {}) {
   db.prepare('INSERT INTO audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES(?,?,?,?,?)')
     .run(userId ?? null, action, type, String(id), JSON.stringify(details))
@@ -57,8 +59,8 @@ function audit(userId, action, type, id, details = {}) {
 function auth(req, res, next) {
   const token = req.cookies?.[tokenCookie] || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : null)
   if (!token) return res.status(401).json({ error: 'Sign in required' })
-  const row = db.prepare(`SELECT u.id,u.name,u.email,u.role,u.active,s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`).get(sha(token))
-  if (!row || !row.active || new Date(row.expires_at) < new Date()) {
+  const row = db.prepare(`SELECT u.id,u.name,u.email,u.role,u.is_active,s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`).get(sha(token))
+  if (!row || !row.is_active || new Date(row.expires_at) < new Date()) {
     if (row) db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(token))
     clearSession(res); return res.status(401).json({ error: 'Session expired. Please sign in again.' })
   }
@@ -86,7 +88,12 @@ const incidentInput = z.object({
 const statusSet = new Set(['validated','awaiting_dispatch','assigned','accepted','en_route','arrived','handover','closed','cancelled'])
 const incidentStatuses = { submitted: 'Submitted', validated: 'Validated', awaiting_dispatch: 'Awaiting dispatch', assigned: 'Assigned', accepted: 'Accepted', en_route: 'En route', arrived: 'Arrived', handover: 'Handover', closed: 'Closed', cancelled: 'Cancelled' }
 
-app.get('/api/health', (_req,res) => res.json({ ok: true, service: 'ATERS', timestamp: new Date().toISOString() }))
+app.get('/api/health', (_req,res) => {
+  let dbOk = false
+  try { db.prepare('SELECT 1').get(); dbOk = true } catch { /* SQLite unreachable */ }
+  const payload = { ok: dbOk, service: 'ATERS', timestamp: new Date().toISOString(), db: dbOk }
+  return res.status(dbOk ? 200 : 503).json(payload)
+})
 app.use((req,res,next) => {
   const cookie = req.headers.cookie || ''
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.path.startsWith('/api/') && cookie && req.headers.origin) {
@@ -105,11 +112,62 @@ app.use((req,res,next) => {
   next()
 })
 
+// CSRF: double-submit cookie. A SameSite=Strict cookie holds the token and
+// state-changing requests must echo it in the X-CSRF-Token header, so a
+// cross-origin site cannot forge both. The public intake form is exempt and
+// stays protected by rate limiting + the origin check above.
+const csrfCookie = isProd ? '__Host-aters_csrf' : 'aters_csrf'
+function setCsrfCookie(res, token) {
+  res.cookie(csrfCookie, token, { httpOnly: false, secure: isProd, sameSite: 'strict', path: '/' })
+}
+function csrfTokenFromReq(req) { return req.cookies?.[csrfCookie] }
+const csrfExemptPaths = ['/api/auth/login', '/api/csrf-token', '/api/health']
+const stateChanging = new Set(['POST', 'PATCH', 'PUT', 'DELETE'])
+app.use((req, res, next) => {
+  if (stateChanging.has(req.method) && req.path.startsWith('/api/') && !csrfExemptPaths.includes(req.path) && !req.path.startsWith('/api/public/')) {
+    const cookieToken = csrfTokenFromReq(req)
+    const headerToken = req.headers['x-csrf-token']
+    if (!cookieToken || !headerToken || headerToken !== cookieToken) {
+      return res.status(403).json({ error: 'CSRF token required' })
+    }
+  }
+  next()
+})
+app.get('/api/csrf-token', auth, (_req, res) => {
+  // Note: auth runs before this handler; a real csrfToken is resolved below.
+  const existing = csrfTokenFromReq(_req)
+  const token = existing || crypto.randomBytes(24).toString('base64url')
+  if (!existing) setCsrfCookie(res, token)
+  res.json({ csrfToken: token })
+})
+
 app.post('/api/auth/login', (req,res) => {
   const data = parse(z.object({ email:z.string().email().max(254), password:z.string().min(1).max(200) }), req.body, res)
   if (!data) return
-  const user = db.prepare('SELECT * FROM users WHERE email=? AND active=1').get(data.email.toLowerCase())
-  if (!user || !bcrypt.compareSync(data.password, user.password_hash)) return res.status(401).json({ error: 'Invalid email or password' })
+  const email = data.email.toLowerCase()
+  const user = db.prepare('SELECT * FROM users WHERE email=?').get(email)
+  const LOCKOUT_THRESHOLD = Number(process.env.LOGIN_LOCKOUT_THRESHOLD || 5)
+  const LOCKOUT_FOR_MS = Number(process.env.LOGIN_LOCKOUT_FOR_MS || 15 * 60 * 1000)
+  if (user) {
+    const lockedUntil = user.locked_until ? new Date(user.locked_until) : null
+    if (lockedUntil && lockedUntil > new Date()) {
+      return res.status(423).json({ error: 'Account temporarily locked due to repeated failed sign-in attempts. Try again later.' })
+    }
+    if (!user.is_active) return res.status(401).json({ error: 'Invalid email or password' })
+  }
+  const valid = Boolean(user && bcrypt.compareSync(data.password, user.password_hash))
+  if (!valid) {
+    if (user) {
+      const attempts = Number(user.failed_login_attempts || 0) + 1
+      let lockedUntil = null
+      if (attempts >= LOCKOUT_THRESHOLD) lockedUntil = new Date(Date.now() + LOCKOUT_FOR_MS).toISOString()
+      db.prepare('UPDATE users SET failed_login_attempts=?, locked_until=? WHERE id=?').run(attempts, lockedUntil, user.id)
+      audit(null, 'login_failed', 'user', user.id, { email, attempts })
+    }
+    return res.status(401).json({ error: 'Invalid email or password' })
+  }
+  // Successful sign-in: clear any prior failure state.
+  db.prepare('UPDATE users SET failed_login_attempts=0, locked_until=NULL WHERE id=?').run(user.id)
   const token = crypto.randomBytes(32).toString('base64url')
   const expires = new Date(Date.now()+8*60*60*1000).toISOString()
   db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').run(sha(token), user.id, expires)
