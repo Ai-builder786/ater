@@ -14,7 +14,7 @@
 ```text
 Live App (Render):        <!-- TODO: add live Render URL -->
 API health check:         <!-- TODO: add https://<service>.onrender.com/api/health -->
-Architecture diagram:     docs/architecture.drawio  (export PNG to docs/architecture.png)
+Architecture diagram:     docs/architecture.drawio  (source) / docs/architecture.svg  (placeholder export)
 Engineering friction log: docs/FRICTION_LOG.md
 ```
 
@@ -39,9 +39,9 @@ ATERS (Ambulance Tracking and Emergency Response System) is a role-scoped emerge
 
 ## Architecture summary
 
-![ATERS Architecture](docs/architecture.png)
+![ATERS Architecture](docs/architecture.svg)
 
-*Diagram source: `docs/architecture.drawio`. Export to `docs/architecture.png` before publishing.*
+*Diagram source: `docs/architecture.drawio`. Placeholder SVG exported here; replace with the official draw.io PNG export before publishing.*
 
 Core flows, enforced server-side:
 
@@ -144,6 +144,7 @@ The database is created in `./data/aters.sqlite` by default; set `ATERS_DATA_DIR
 | Variable | Required | Default | Purpose | Scope |
 |----------|----------|---------|---------|-------|
 | `NODE_ENV` | Yes | — | `development` or `production`; toggles secure cookie flags | server |
+| `NODE_VERSION` | Yes | `26.15.1` | Node.js runtime version (security-patched; see `.nvmrc`) | server |
 | `PORT` | No | `3000` | HTTP listen port | server |
 | `ATERS_DATA_DIR` | No | `./data` | Persistent SQLite directory | server |
 | `ATERS_ADMIN_NAME` | No* | — | Bootstrap admin name (only when no users exist) | server |
