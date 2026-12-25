@@ -5,7 +5,9 @@ import db from '../db.js'
 import { auth, roles, parse, cookieParser, originGuard, csrfMiddleware, audit } from '../middleware.js'
 import { hub } from '../sse.js'
 import { INCIDENT_STATUSES, INCIDENT_TRANSITIONS, REASSIGN_TRANSITIONS, AMBULANCE_STATUSES, AMBULANCE_TRANSITIONS } from '../state.js'
+import { createRouteService } from '../services/route.js'
 
+const routeService = createRouteService(db)
 const router = express.Router()
 router.use(cookieParser, originGuard, auth, roles('admin', 'dispatcher'), csrfMiddleware)
 
@@ -139,6 +141,26 @@ router.post('/incidents/:id/assign', (req, res) => {
   if (fullInc.assigned_hospital_id) {
     hub.publishToUser(fullInc.assigned_hospital_id, 'incident_assigned', { id: fullInc.id, public_ref: fullInc.public_ref, severity: fullInc.severity })
   }
+  // Compute & cache the shortest route (pickup -> assigned hospital) in the
+  // background so all portals serve the same route without extra API calls.
+  void (async () => {
+    try {
+      const origin = { lat: fullInc.latitude, lng: fullInc.longitude }
+      const dest = { lat: fullInc.latitude, lng: fullInc.longitude }
+      const assignedHospital = fullInc.assigned_hospital_id
+        ? db.prepare('SELECT latitude, longitude FROM hospitals WHERE id=?').get(fullInc.assigned_hospital_id)
+        : null
+      if (assignedHospital?.latitude != null && assignedHospital.longitude != null) {
+        dest.lat = assignedHospital.latitude
+        dest.lng = assignedHospital.longitude
+      }
+      if (origin.lat != null && origin.lng != null) {
+        await routeService.computeAndCache(fullInc.id, origin, dest, { force: true })
+      }
+    } catch {
+      // Route computation is non-blocking; assignment succeeds regardless.
+    }
+  })()
   res.json({ ok: true })
 })
 

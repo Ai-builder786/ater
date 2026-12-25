@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { api } from '../api'
+import GoogleMapLayer from '../components/GoogleMap'
+import { decodePolyline, type LatLng } from '../utils/polyline'
 
 // User / Public portal — landing page with health badge, intake form,
 // reference-ID tracker, and public cancellation.
@@ -35,10 +37,25 @@ export default function PublicPortal() {
   // Track state
   const [ref, setRef] = useState('')
   const [track, setTrack] = useState<any>(null)
+  const [trackRoute, setTrackRoute] = useState<{ coords: LatLng[]; etaSeconds?: number; distanceMeters?: number } | null>(null)
 
   // Cancel state
   const [cancelRef, setCancelRef] = useState('')
   const [cancelPin, setCancelPin] = useState('')
+
+  const fetchRoute = useCallback(async (reference: string) => {
+    try {
+      const r = await api(`/api/maps/route/${encodeURIComponent(reference)}`)
+      setTrackRoute({
+        coords: r.coords || [],
+        etaSeconds: r.etaSeconds,
+        distanceMeters: r.distanceMeters
+      })
+    } catch {
+      // Route may not be cached yet
+      setTrackRoute(null)
+    }
+  }, [])
 
   useEffect(() => {
     let timer: number
@@ -114,11 +131,14 @@ export default function PublicPortal() {
     e.preventDefault()
     setBusy(true)
     setError('')
+    setTrackRoute(null)
     try {
       const data = await api(`/api/public/incidents/${encodeURIComponent(ref)}`)
       setTrack(data)
+      await fetchRoute(ref)
     } catch (err: any) {
       setTrack(null)
+      setTrackRoute(null)
       setError(err.message || 'Reference not found')
     } finally {
       setBusy(false)
@@ -375,13 +395,41 @@ export default function PublicPortal() {
             </button>
           </form>
           {track && (
-            <div className="lookup-result">
-              <b>{track.reference}</b>
-              <span className={`status status-${track.status.toLowerCase()}`}>
-                {statuses[track.status] || track.status}
-              </span>
-              <small>Updated {new Date(track.updatedAt).toLocaleString()}</small>
-            </div>
+            <>
+              <div className="lookup-result">
+                <b>{track.reference}</b>
+                <span className={`status status-${track.status.toLowerCase()}`}>
+                  {statuses[track.status] || track.status}
+                </span>
+                <small>Updated {new Date(track.updatedAt).toLocaleString()}</small>
+              </div>
+              {track.status === 'DISPATCHED' || track.status === 'EN_ROUTE' ? (
+                <article className="card map-card" style={{ marginTop: 14, minHeight: 260 }}>
+                  <div className="card-row">
+                    <b>Tracked route</b>
+                    <p className="sub">
+                      Shortest route (cached) ·
+                      {trackRoute?.etaSeconds != null
+                        ? `ETA ~${Math.round(trackRoute.etaSeconds / 60)} min`
+                        : 'ETA —'}
+                      {trackRoute?.distanceMeters != null
+                        ? ` · ${(trackRoute.distanceMeters / 1000).toFixed(1)} km`
+                        : ''}
+                    </p>
+                  </div>
+                  <GoogleMapLayer
+                    apiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY}
+                    center={
+                      trackRoute?.coords?.[0] ?? { lat: 22.5726, lng: 88.3639 }
+                    }
+                    zoom={13}
+                    height="260px"
+                    markers={[]}
+                    routeCoords={trackRoute?.coords}
+                  />
+                </article>
+              ) : null}
+            </>
           )}
         </div>
       )}

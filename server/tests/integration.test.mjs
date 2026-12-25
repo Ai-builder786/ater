@@ -335,5 +335,55 @@ test('driver me endpoint returns assigned ambulance', async () => {
   assert.ok(me.json.assignedAmbulance)
 })
 
+test('health endpoint reports googleMapsConfigured flag', async () => {
+  const r = await req('GET', '/api/health')
+  assert.strictEqual(r.status, 200)
+  assert.ok(typeof r.json.googleMapsConfigured === 'boolean')
+})
+
+test('driver location endpoint accepts GPS coordinates', async () => {
+  const jar = {}
+  await req('POST', '/api/auth/login', { email: 'drv2@aters.test', password: 'Driver12345!' }, jar)
+  const c = await req('GET', '/api/csrf-token', null, jar)
+  assert.strictEqual(c.status, 200, 'csrf token for drv2')
+  jar.csrf = c.json.csrfToken
+
+  const r = await req(
+    'POST',
+    '/api/driver/location',
+    { latitude: 22.5726, longitude: 88.3639, heading: 90, speed: 45 },
+    jar
+  )
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json))
+  assert.strictEqual(r.json.ok, true)
+  assert.ok(r.json.lastLocationAt)
+})
+
+test('driver location endpoint rejects invalid coordinates', async () => {
+  const jar = {}
+  await req('POST', '/api/auth/login', { email: 'drv2@aters.test', password: 'Driver12345!' }, jar)
+  const c = await req('GET', '/api/csrf-token', null, jar)
+  assert.strictEqual(c.status, 200)
+  jar.csrf = c.json.csrfToken
+
+  const r = await req(
+    'POST',
+    '/api/driver/location',
+    { latitude: 999, longitude: 88.3639 },
+    jar
+  )
+  assert.ok(r.status >= 400 && r.status < 500, `expected 4xx for invalid latitude, got ${r.status}`)
+})
+
+test('maps route endpoint returns 404 for unknown incident', async () => {
+  const r = await req('GET', '/api/maps/route/AT-NONEXISTENT')
+  assert.strictEqual(r.status, 404)
+})
+
+test('maps route refresh requires auth', async () => {
+  const r = await req('POST', '/api/maps/route/AT-TESTEXC-0001/refresh')
+  assert.strictEqual(r.status, 401, 'refresh requires authentication')
+})
+
 // Expose DB for tests that need direct mutations
 globalThis.__db = new Database('./data/aters.sqlite')

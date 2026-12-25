@@ -4,7 +4,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { api } from '../api'
 import { useSSE } from '../hooks/useSSE'
 import { StatusPill } from '../components/StatusPill'
-import GoogleMapsPlaceholder from '../components/GoogleMapsPlaceholder'
+import GoogleMapLayer from '../components/GoogleMap'
 
 // Hospital portal — scoped to the logged-in user's assigned facility.
 export default function HospitalPortal() {
@@ -321,7 +321,7 @@ export default function HospitalPortal() {
             )}
           </section>
 
-          {/* Google Maps placeholder slot (PR 4) */}
+          {/* Live map — incoming ambulances */}
           <section className="panel map-panel">
             <div className="panel-heading">
               <div>
@@ -329,9 +329,35 @@ export default function HospitalPortal() {
                 <p>Live positions of ambulances en route to your facility.</p>
               </div>
             </div>
-            <GoogleMapsPlaceholder
-              title="Incoming unit map"
-              subtitle="Google Maps live tracking arrives in PR 4"
+            <GoogleMapLayer
+              apiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY}
+              center={
+                hosp?.latitude != null && hosp?.longitude != null
+                  ? { lat: hosp.latitude, lng: hosp.longitude }
+                  : { lat: 22.5726, lng: 88.3639 }
+              }
+              zoom={13}
+              height="320px"
+              markers={[
+                ...(incoming
+                  .filter((i: any) => i.latitude != null && i.longitude != null)
+                  .map((i: any) => ({
+                    id: `inc-${i.id}`,
+                    lat: i.latitude,
+                    lng: i.longitude,
+                    label: i.public_ref || 'Unknown',
+                    color: '#135ca7'
+                  }))),
+                ...(hosp?.latitude != null && hosp?.longitude != null
+                  ? [{
+                      id: `hosp-${hosp.id}`,
+                      lat: hosp.latitude,
+                      lng: hosp.longitude,
+                      label: hosp.name,
+                      color: '#23875a'
+                    }]
+                  : [])
+              ]}
             />
           </section>
         </>

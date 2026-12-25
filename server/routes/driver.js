@@ -4,6 +4,9 @@ import db from '../db.js'
 import { auth, roles, parse, cookieParser, originGuard, csrfMiddleware, audit } from '../middleware.js'
 import { hub } from '../sse.js'
 import { INCIDENT_STATUSES, INCIDENT_TRANSITIONS, AMBULANCE_TRANSITIONS } from '../state.js'
+import { createRouteService } from '../services/route.js'
+
+const routeService = createRouteService(db)
 
 const router = express.Router()
 router.use(cookieParser, originGuard, auth, roles('admin', 'dispatcher', 'driver'), csrfMiddleware)
@@ -74,6 +77,34 @@ router.post('/location', (req, res) => {
     id: amb.id, unit_code: amb.unit_code, latitude: updated.latitude, longitude: updated.longitude,
     heading: updated.heading, speed: updated.speed, last_location_at: updated.last_location_at
   })
+  // Throttled route refresh: recompute only if the cached route is stale
+  // (off-route deviation or older than ROUTE_REFRESH_INTERVAL_S). Never on
+  // every 5s ping — computeAndCache enforces the throttle internally.
+  void (async () => {
+    try {
+      const incident = db.prepare(
+        'SELECT * FROM incidents WHERE assigned_ambulance_id=? AND status IN (\'DISPATCHED\',\'EN_ROUTE\',\'ON_SCENE\',\'TRANSPORTING\') ORDER BY updated_at DESC LIMIT 1'
+      ).get(amb.id)
+      if (!incident) return
+      const cached = routeService.getCachedRoute(incident.id)
+      let force = false
+      if (!cached) force = true
+      else if (routeService.isOffRoute(incident.id, data.latitude, data.longitude)) force = true
+      if (force || !cached) {
+        const dest = { lat: incident.latitude, lng: incident.longitude }
+        const assignedHospital = incident.assigned_hospital_id
+          ? db.prepare('SELECT latitude, longitude FROM hospitals WHERE id=?').get(incident.assigned_hospital_id)
+          : null
+        if (assignedHospital?.latitude != null && assignedHospital.longitude != null) {
+          dest.lat = assignedHospital.latitude
+          dest.lng = assignedHospital.longitude
+        }
+        await routeService.computeAndCache(incident.id, { lat: data.latitude, lng: data.longitude }, dest, { force })
+      }
+    } catch {
+      // Route refresh is non-blocking.
+    }
+  })()
   res.json({ ok: true, lastLocationAt: now })
 })
 

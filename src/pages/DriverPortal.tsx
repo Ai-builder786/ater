@@ -3,8 +3,10 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { api } from '../api'
 import { useSSE } from '../hooks/useSSE'
+import { useDriverLocation } from '../hooks/useDriverLocation'
 import { StatusPill } from '../components/StatusPill'
-import GoogleMapsPlaceholder from '../components/GoogleMapsPlaceholder'
+import { decodePolyline, type LatLng } from '../utils/polyline'
+import GoogleMapLayer from '../components/GoogleMap'
 
 // Driver portal — mobile-first PWA layout with large touch targets.
 export default function DriverPortal() {
@@ -18,6 +20,7 @@ export default function DriverPortal() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [shift, setShift] = useState<'AVAILABLE' | 'OFFLINE'>('AVAILABLE')
+  const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number } | null>(null)
   const [exceptionOpen, setExceptionOpen] = useState(false)
   const [excReason, setExcReason] = useState('')
   const [excNote, setExcNote] = useState('')
@@ -28,6 +31,11 @@ export default function DriverPortal() {
       setMe(m)
       setAssignment(a)
       setShift((m.assignedAmbulance?.status === 'AVAILABLE' ? 'AVAILABLE' : 'OFFLINE') as any)
+      if (m.assignedAmbulance?.latitude != null && m.assignedAmbulance.longitude != null) {
+        setMapCenter({ lat: m.assignedAmbulance.latitude, lng: m.assignedAmbulance.longitude })
+      } else if (a.incident?.latitude != null && a.incident.longitude != null) {
+        setMapCenter({ lat: a.incident.latitude, lng: a.incident.longitude })
+      }
     } catch (err: any) {
       setError(err.message || 'Failed to load driver data')
     }
@@ -54,6 +62,39 @@ export default function DriverPortal() {
     },
     poll: load
   })
+
+  const amb = me?.assignedAmbulance
+  const inc = assignment?.incident
+
+  // Route coords for the map (from incident's cached route_polyline)
+  const [routeCoords, setRouteCoords] = useState<LatLng[]>([])
+  useEffect(() => {
+    setRouteCoords(inc?.route_polyline ? decodePolyline(inc.route_polyline) : [])
+  }, [inc?.route_polyline])
+
+  // Driver GPS streaming + simulator
+  const {
+    position,
+    isStreaming,
+    simulating,
+    streamError,
+    startGPS,
+    startSimulator,
+    stopStreaming
+  } = useDriverLocation({
+    ambulanceId: amb?.id ?? null,
+    polylineCoords: routeCoords.length > 0 ? routeCoords : undefined,
+    onPositionUpdate: (pos) => {
+      if (pos.lat != null && pos.lng != null) setMapCenter({ lat: pos.lat, lng: pos.lng })
+    }
+  })
+
+  // Track own ambulance position on the map (streamed position or server position)
+  const ownMarker = position
+    ? [{ id: 'own', lat: position.lat, lng: position.lng, heading: position.heading, label: amb?.unit_code, color: '#135ca7' }]
+    : amb?.latitude != null && amb?.longitude != null
+    ? [{ id: 'own', lat: amb.latitude, lng: amb.longitude, label: amb?.unit_code, color: '#135ca7' }]
+    : []
 
   async function handleShift() {
     setBusy(true)
@@ -116,16 +157,19 @@ export default function DriverPortal() {
     }
   }
 
-  const amb = me?.assignedAmbulance
-  const inc = assignment?.incident
-
-  // Next progression label
   const nextLabel: Record<string, string> = {
     DISPATCHED: 'Acknowledge (En Route)',
     EN_ROUTE: 'Arrived on Scene',
     ON_SCENE: 'Transporting',
     TRANSPORTING: 'Handover Complete'
   }
+
+  // Start simulator by default when the driver has an assigned ambulance
+  useEffect(() => {
+    if (amb?.id && amb.status === 'AVAILABLE' && !isStreaming && !simulating) {
+      void startSimulator()
+    }
+  }, [amb, isStreaming, simulating, startSimulator])
 
   return (
     <section className="driver-portal">
@@ -151,6 +195,58 @@ export default function DriverPortal() {
           <button onClick={() => setNotice('')}>×</button>
         </div>
       )}
+      {streamError && (
+        <div className="alert alert-error">
+          <b>Stream error</b>
+          <span>{streamError}</span>
+        </div>
+      )}
+
+      {/* Live map */}
+      <article className="card map-card">
+        <div className="card-row">
+          <div>
+            <b>Live unit position</b>
+            <p className="sub">
+              {simulating ? 'Demo simulator (indoor)' : 'Live GPS stream (5s)'}
+              {ownMarker.length === 0 ? ' — no position yet' : ''}
+            </p>
+          </div>
+          <div className="stream-controls">
+            <button
+              className={`btn ${simulating ? 'btn-danger' : 'btn-primary'}`}
+              onClick={() => {
+                if (simulating) stopStreaming()
+                else void startSimulator()
+              }}
+              disabled={!amb?.id}
+            >
+              {simulating ? 'Stop simulator' : 'Start simulator'}
+            </button>
+            <button
+              className="btn btn-ghost"
+              onClick={() => {
+                if (simulating) stopStreaming()
+                void startGPS()
+              }}
+              disabled={!amb?.id || simulating}
+            >
+              Real GPS
+            </button>
+          </div>
+        </div>
+        <GoogleMapLayer
+          apiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY}
+          center={mapCenter ?? { lat: 22.5726, lng: 88.3639 }}
+          zoom={14}
+          height="300px"
+          markers={ownMarker}
+          routeCoords={routeCoords.length > 0 ? routeCoords : undefined}
+        />
+        {ownMarker.length === 0 && !simulating && !isStreaming && (
+          <p className="sub">Start the simulator or real GPS to stream position.</p>
+        )}
+      </article>
 
       {/* Shift card */}
       <article className="card shift-card">
@@ -183,9 +279,7 @@ export default function DriverPortal() {
         >
           {busy ? 'Updating…' : `Set shift to ${shift}`}
         </button>
-        <p className="shift-note">
-          Toggle is locked while on an active trip.
-        </p>
+        <p className="shift-note">Toggle is locked while on an active trip.</p>
       </article>
 
       {/* Active assignment card */}
@@ -196,7 +290,7 @@ export default function DriverPortal() {
             <p className="sub">{inc?.public_ref || 'No active incident'}</p>
           </div>
         </div>
-        {inc && (
+        {inc ? (
           <>
             <div className="assignment-details">
               <div className="detail-row">
@@ -236,35 +330,14 @@ export default function DriverPortal() {
               )}
             </div>
           </>
-        )}
-        {!inc && (
+        )
+        : (
           <div className="empty-state">
             <span>🚑</span>
             <b>No active assignment</b>
             <p>You will be assigned to an incident by dispatch.</p>
           </div>
         )}
-      </article>
-
-      {/* GPS / location status */}
-      <article className="card location-card">
-        <div className="card-row">
-          <div>
-            <b>Last reported location</b>
-            <p className="sub">
-              {amb?.latitude != null && amb?.longitude != null
-                ? `${amb.latitude.toFixed(4)}, ${amb.longitude.toFixed(4)}`
-                : 'Not reported'}
-            </p>
-          </div>
-          <span className={`status ${amb?.last_location_at ? 'status-available' : 'status-offline'}`}>
-            {amb?.last_location_at ? 'Live' : 'Stale'}
-          </span>
-        </div>
-        <p className="sub">
-          GPS streaming (every 5s) — simulated route toggle arrives in PR 4.
-        </p>
-        <GoogleMapsPlaceholder title="Route & position" subtitle="Google Maps live tracking arrives in PR 4" />
       </article>
 
       {/* Exception modal */}
@@ -303,4 +376,3 @@ export default function DriverPortal() {
     </section>
   )
 }
-
