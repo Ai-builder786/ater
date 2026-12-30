@@ -1,0 +1,48 @@
+services:
+  - type: web
+    name: aters-emergency-response
+    env: node
+    buildCommand: "npm ci && npm run build"
+    startCommand: "npm start"
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3000"
+      - key: ATERS_DATA_DIR
+        value: /opt/render/project/src/data
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false
+      - key: GOOGLE_ROUTES_API_URL
+        value: "https://routes.googleapis.com/directions/v2:computeRoutes"
+      - key: ROUTE_REFRESH_INTERVAL_S
+        value: "60"
+      - key: OFF_ROUTE_THRESHOLD_M
+        value: "150"
+    healthCheckPath: /api/health
+    autoDeploy: false
+    disk:
+      name: aters-data
+      mountPath: /opt/render/project/src/data
+      sizeGB: 1
+
+  - type: web
+    name: aters-frontend
+    env: node
+    buildCommand: "npm ci && npm run build"
+    startCommand: "npm start"
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3000"
+      - key: VITE_GOOGLE_MAPS_API_KEY
+        sync: false
+    healthCheckPath: /
+    autoDeploy: false
+
+databases:
+  - name: aters-sqlite
+    region: oregon
+    plan: free
+    ipAllowList: []

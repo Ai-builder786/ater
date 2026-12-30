@@ -1,10 +1,11 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { api } from '../api'
 import { useSSE } from '../hooks/useSSE'
 import { StatusPill } from '../components/StatusPill'
-import GoogleMapsPlaceholder from '../components/GoogleMapsPlaceholder'
+import GoogleMapLayer from '../components/GoogleMap'
+import { decodePolyline, type LatLng } from '../utils/polyline'
 
 // Dispatcher console — high-density operations view.
 export default function DispatchConsole() {
@@ -21,6 +22,14 @@ export default function DispatchConsole() {
   const [incidents, setIncidents] = useState<any[]>([])
   const [ambulances, setAmbulances] = useState<any[]>([])
   const [hospitals, setHospitals] = useState<any[]>([])
+  const [route, setRoute] = useState<{
+    polyline: string
+    coords: Array<{ lat: number; lng: number }>
+    etaSeconds?: number
+    distanceMeters?: number
+  } | null>(null)
+  const [routeFor, setRouteFor] = useState<string | null>(null)
+  const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [toasts, setToasts] = useState<{ id: number; msg: string; type: 'info' | 'warn' }[]>([])
@@ -44,10 +53,29 @@ export default function DispatchConsole() {
       setIncidents(inc.incidents || [])
       setAmbulances(amb.ambulances || [])
       setHospitals(hosp.hospitals || [])
+
+      // Fetch cached route for the first incident with an assigned ambulance + hospital
+      const assigned = (inc.incidents || []).find(
+        (i: any) => i.assigned_ambulance_id && i.assigned_hospital_id
+      )
+      if (assigned && assigned.public_ref !== routeFor) {
+        try {
+          const r = await api(`/api/maps/route/${encodeURIComponent(assigned.public_ref)}`)
+          setRoute({
+            polyline: r.polyline,
+            coords: r.coords,
+            etaSeconds: r.etaSeconds,
+            distanceMeters: r.distanceMeters
+          })
+          setRouteFor(assigned.public_ref)
+        } catch {
+          // Route may not be cached yet — that's fine, map still shows markers
+        }
+      }
     } catch (err: any) {
       setError(err.message || 'Failed to load dispatch data')
     }
-  }, [])
+  }, [routeFor])
 
   useEffect(() => {
     load()
@@ -153,6 +181,59 @@ export default function DispatchConsole() {
       setBusy(false)
     }
   }
+
+  // Computed map data
+  const STALE_SECONDS = 120
+  const now = Date.now()
+  const routeCoords = useMemo(() => (route ? decodePolyline(route.polyline) : []), [route?.polyline])
+  const ambulanceMarkers = useMemo(
+    () =>
+      ambulances
+        .filter((a) => a.latitude != null && a.longitude != null)
+        .map((a) => {
+          const stale =
+            a.last_location_at &&
+            now - new Date(a.last_location_at).getTime() > STALE_SECONDS * 1000
+          return {
+            id: `amb-${a.id}`,
+            lat: a.latitude,
+            lng: a.longitude,
+            heading: a.heading,
+            label: a.unit_code,
+            color: stale ? '#d82e40' : '#135ca7'
+          }
+        }),
+    [ambulances, now]
+  )
+  const hospitalMarkers = useMemo(
+    () =>
+      hospitals
+        .filter((h) => h.latitude != null && h.longitude != null)
+        .map((h) => ({
+          id: `hosp-${h.id}`,
+          lat: h.latitude,
+          lng: h.longitude,
+          label: h.name,
+          color: '#23875a'
+        })),
+    [hospitals]
+  )
+  const staleAmbulanceIds = new Set(
+    ambulances
+      .filter(
+        (a) =>
+          a.last_location_at &&
+          now - new Date(a.last_location_at).getTime() > STALE_SECONDS * 1000
+      )
+      .map((a) => a.id)
+  )
+
+  // Default map center: first ambulance with coords, else default Kolkata
+  const defaultCenter = useMemo(
+    () =>
+      ambulanceMarkers[0] ?? { lat: 22.5726, lng: 88.3639 },
+    [ambulanceMarkers]
+  )
 
   return (
     <section className="dispatch-console">
@@ -409,17 +490,44 @@ export default function DispatchConsole() {
         </section>
       </div>
 
-      {/* Google Maps placeholder slot (PR 4) */}
+      {/* Live operations map (Google Maps — PR 4) */}
       <section className="panel map-panel">
         <div className="panel-heading">
           <div>
             <h3>Live operations map</h3>
-            <p>Active incidents, ambulance positions, hospitals.</p>
+            <p>
+              Active incidents, ambulance positions ({staleAmbulanceIds.size} stale{' '}
+              <span style={{ color: '#d82e40', fontWeight: 800 }}>
+                ⚠ no location update &gt; 120s
+              </span>
+              ), hospitals.
+            </p>
           </div>
         </div>
-        <GoogleMapsPlaceholder
-          title="Live operations map"
-          subtitle="Google Maps integration arrives in PR 4"
+        <GoogleMapLayer
+          apiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY}
+          center={mapCenter ?? defaultCenter}
+          zoom={13}
+          height="340px"
+          markers={[
+            ...ambulanceMarkers,
+            ...hospitalMarkers,
+            ...incidents
+              .filter(
+                (i) =>
+                  i.latitude != null &&
+                  i.longitude != null &&
+                  !['COMPLETED', 'CANCELLED'].includes(i.status)
+              )
+              .map((i) => ({
+                id: `inc-${i.id}`,
+                lat: i.latitude,
+                lng: i.longitude,
+                label: i.public_ref,
+                color: i.needs_reassign ? '#d82e40' : '#a87112'
+              }))
+          ]}
+          routeCoords={routeCoords.length > 0 ? routeCoords : undefined}
         />
       </section>
 

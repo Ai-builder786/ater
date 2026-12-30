@@ -13,6 +13,7 @@ import dispatchRoutes from './routes/dispatch.js'
 import driverRoutes from './routes/driver.js'
 import hospitalRoutes from './routes/hospital.js'
 import adminRoutes from './routes/admin.js'
+import mapRoutes from './routes/maps.js'
 
 const app = express()
 app.set('trust proxy', 1)
@@ -39,7 +40,7 @@ app.use(express.json({ limit: '30kb' }))
 app.use(cookieParser)
 
 // Rate limiting
-app.use('/api/auth/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false }))
+app.use('/api/auth/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: Number(process.env.LOGIN_RATE_LIMIT_MAX || 10), standardHeaders: 'draft-7', legacyHeaders: false }))
 app.use('/api/public/incidents', rateLimit({ windowMs: 15 * 60 * 1000, limit: 8, standardHeaders: 'draft-7', legacyHeaders: false }))
 
 // Origin guard + CSRF (applied per-route as well; kept here for coverage)
@@ -49,7 +50,7 @@ app.use(originGuard)
 app.get('/api/health', (_req, res) => {
   let dbOk = false
   try { db.prepare('SELECT 1').get(); dbOk = true } catch { }
-  return res.status(dbOk ? 200 : 503).json({ ok: dbOk, service: 'ATERS', timestamp: new Date().toISOString(), db: dbOk })
+  return res.status(dbOk ? 200 : 503).json({ ok: dbOk, db: dbOk, service: 'ATERS', timestamp: new Date().toISOString(), googleMapsConfigured: Boolean(process.env.GOOGLE_MAPS_API_KEY) })
 })
 
 // CSRF token (authenticated)
@@ -62,6 +63,7 @@ app.use('/api/dispatch', dispatchRoutes)
 app.use('/api/driver', driverRoutes)
 app.use('/api/hospital', hospitalRoutes)
 app.use('/api/admin', adminRoutes)
+app.use('/api/maps', mapRoutes)
 
 // Server-Sent Events stream (role-scoped)
 app.get('/api/stream', mwAuth, (req, res) => {
