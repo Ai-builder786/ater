@@ -21,7 +21,7 @@
 
 | Resource | Link / Location | Status |
 | :--- | :--- | :--- |
-| **Live Web Application (Render)** | `[Add Live Render URL here](https://your-ater-app.onrender.com)` | _Pending deploy_ |
+| **Live Web Application (Render)** | (https://ater-vjpu.onrender.com) | Deployed |
 | **API Health Endpoint** | `[Add Health Check URL here](https://your-ater-app.onrender.com/api/health)` | _Pending deploy_ |
 | **Architecture Diagram** | [`docs/architecture.png`](docs/architecture.png) · Editable source: [`docs/architecture.drawio`](docs/architecture.drawio) | Ready |
 | **Engineering Friction Log** | [`docs/FRICTION_LOG.md`](docs/FRICTION_LOG.md) | Ready |
